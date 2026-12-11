@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../domain/models/caption_sentence.dart';
 import '../../domain/models/caption_style.dart';
+import '../../domain/models/caption_word.dart';
 import '../alignment/word_alignment_engine.dart';
 
 class AssSubtitleGenerator {
@@ -169,12 +170,9 @@ class AssSubtitleGenerator {
         style.linesMode,
       );
 
-      final sentenceStartStr = formatAssTime(sentence.startMs);
-      final sentenceEndStr = formatAssTime(sentence.endMs);
-
       // ---------------------------------------------------------
       // LAYER 0: Render unified rounded container box if enabled
-      // Fixed stable box size: constant width and height across all subtitles
+      // Split across silent dialog gaps (> 300ms) so box hides during silence.
       // ---------------------------------------------------------
       if (style.boxBackgroundOpacity > 0.05) {
         final double boxWidth = videoWidth * style.boxMaxWidthPercent;
@@ -215,10 +213,14 @@ class AssSubtitleGenerator {
                   'l 0 $h '
                   'l 0 0';
 
-        buffer.writeln(
-          'Dialogue: 0,$sentenceStartStr,$sentenceEndStr,Default,,0,0,0,,'
-          '{\\an7\\pos($boxLeftX,$boxTopY)\\p1\\bord1\\3c$borderBgr\\3a$borderAlpha\\1c$boxBgr\\1a$boxAlpha\\shad0}$boxPath{\\p0}',
-        );
+        for (final span in _splitActiveSpeechRanges(sentence.words)) {
+          final spanStartStr = formatAssTime(span.$1);
+          final spanEndStr = formatAssTime(span.$2);
+          buffer.writeln(
+            'Dialogue: 0,$spanStartStr,$spanEndStr,Default,,0,0,0,,'
+            '{\\an7\\pos($boxLeftX,$boxTopY)\\p1\\bord1\\3c$borderBgr\\3a$borderAlpha\\1c$boxBgr\\1a$boxAlpha\\shad0}$boxPath{\\p0}',
+          );
+        }
       }
 
       // ---------------------------------------------------------
@@ -227,13 +229,17 @@ class AssSubtitleGenerator {
       for (int wIdx = 0; wIdx < sentence.words.length; wIdx++) {
         final activeWord = sentence.words[wIdx];
 
-        // Ensure gap-free continuous sentence display across word highlights
-        final startMs = (wIdx == 0) ? sentence.startMs : activeWord.startMs;
-        int endMs = (wIdx < sentence.words.length - 1)
-            ? sentence.words[wIdx + 1].startMs
-            : sentence.endMs;
+        // Keep continuous flow within spoken phrases, but stop before silent gaps (> 300ms)
+        final int startMs = activeWord.startMs;
+        int endMs = activeWord.endMs;
+        if (wIdx < sentence.words.length - 1) {
+          final nextStart = sentence.words[wIdx + 1].startMs;
+          if (nextStart - activeWord.endMs <= 300 && nextStart > startMs) {
+            endMs = nextStart;
+          }
+        }
         if (endMs <= startMs) {
-          endMs = activeWord.endMs;
+          endMs = startMs + 100;
         }
 
         final startStr = formatAssTime(startMs);
@@ -276,5 +282,30 @@ class AssSubtitleGenerator {
 
     await file.writeAsString(buffer.toString(), flush: true);
     return file.path;
+  }
+
+  /// Splits a sentence's active display intervals whenever adjacent words have a
+  /// silent dialog gap exceeding [maxGapMs].
+  static List<(int, int)> _splitActiveSpeechRanges(
+    List<CaptionWord> words, {
+    int maxGapMs = 300,
+  }) {
+    if (words.isEmpty) return const [];
+    final ranges = <(int, int)>[];
+    int curStart = words.first.startMs;
+    int curEnd = words.first.endMs;
+
+    for (int i = 1; i < words.length; i++) {
+      final w = words[i];
+      if (w.startMs - curEnd > maxGapMs) {
+        ranges.add((curStart, curEnd));
+        curStart = w.startMs;
+        curEnd = w.endMs;
+      } else {
+        if (w.endMs > curEnd) curEnd = w.endMs;
+      }
+    }
+    ranges.add((curStart, curEnd));
+    return ranges;
   }
 }

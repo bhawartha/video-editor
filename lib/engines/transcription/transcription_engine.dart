@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:whisper_flutter_new/whisper_flutter_new.dart';
 import '../audio/audio_extraction_engine.dart';
+import '../audio/audio_speech_sync_engine.dart';
 import '../alignment/word_alignment_engine.dart';
 import '../../domain/models/caption_sentence.dart';
 
@@ -111,47 +113,164 @@ class TranscriptionEngine {
         onProgress: onProgress,
       );
 
-      // Step 3: Initialize Whisper engine
+      // Step 3: Initialize Whisper engine & slice active speech via VAD
       onProgress?.call(
         0.48,
-        'Initializing local Whisper (${model.modelName})...',
+        'Preparing speech chunks (${model.modelName})...',
       );
       final whisper = Whisper(model: model, modelDir: modelDir);
-
-      // Step 4: Run inference in background Isolate
-      onProgress?.call(0.55, 'Transcribing speech with on-device AI...');
-      final request = TranscribeRequest(
-        audio: extractedWavPath,
-        language: language,
-        splitOnWord: splitOnWord,
-        threads: 6, // Snapdragon 7 Gen 3 performance cores
-        isTranslate: false,
-        isNoTimestamps: false,
+      final chunkDirPath =
+          '${File(extractedWavPath).parent.path}${Platform.pathSeparator}whisper_chunks_${DateTime.now().millisecondsSinceEpoch}';
+      final chunks = await AudioSpeechSyncEngine.extractSpeechChunksFromWav(
+        wavPath: extractedWavPath,
+        outputDir: chunkDirPath,
+        maxChunkMs: 20000,
+        useVadFilter: false,
       );
 
-      final response = await whisper.transcribe(transcribeRequest: request);
-
-      // Step 5: Word alignment and sentence grouping
-      onProgress?.call(0.92, 'Aligning word timestamps...');
       final rawSegments = <RawSubtitleSegment>[];
+      Object? lastChunkError;
 
-      if (response.segments != null && response.segments!.isNotEmpty) {
-        for (final seg in response.segments!) {
-          rawSegments.add(
-            RawSubtitleSegment(
-              fromMs: seg.fromTs.inMilliseconds,
-              toMs: seg.toTs.inMilliseconds,
-              text: seg.text,
-              confidence: 1.0,
-            ),
+      try {
+        final effectiveChunks = chunks.isNotEmpty
+            ? chunks
+            : [
+                AudioSpeechChunk(
+                  wavPath: extractedWavPath,
+                  startMs: 0,
+                  endMs: 600000,
+                ),
+              ];
+
+        // Step 4: Run inference per active speech chunk with real incremental progress
+        for (int i = 0; i < effectiveChunks.length; i++) {
+          final chunk = effectiveChunks[i];
+          final progress = 0.55 + (0.35 * (i / effectiveChunks.length));
+          onProgress?.call(
+            progress,
+            'Transcribing speech (${i + 1}/${effectiveChunks.length})...',
           );
+
+          final request = TranscribeRequest(
+            audio: chunk.wavPath,
+            language: language,
+            // Use multi-word phrase decoding in Whisper; WordAlignmentEngine +
+            // AudioSpeechSyncEngine already align words cleanly without Whisper's
+            // slow token_timestamps / max_len=1 DTW loop.
+            splitOnWord: false,
+            threads: 4, // Optimal mobile performance cluster without big.LITTLE contention
+            noFallback: true,
+            isTranslate: false,
+            isNoTimestamps: false,
+          );
+
+          try {
+            final response = await whisper
+                .transcribe(transcribeRequest: request)
+                .timeout(const Duration(seconds: 180));
+
+            debugPrint(
+              '[TranscriptionEngine] Chunk ${i + 1}/${effectiveChunks.length} '
+              '(${chunk.startMs}..${chunk.endMs}ms) -> '
+              'segments=${response.segments?.length ?? 0}, '
+              'textLen=${response.text.trim().length}',
+            );
+
+            if (response.segments != null && response.segments!.isNotEmpty) {
+              for (final seg in response.segments!) {
+                final clean = seg.text.trim();
+                if (clean.isEmpty) continue;
+                final fromMs = (chunk.startMs + seg.fromTs.inMilliseconds)
+                    .clamp(chunk.startMs, chunk.endMs);
+                final toMs = (chunk.startMs + seg.toTs.inMilliseconds)
+                    .clamp(fromMs + 100, chunk.endMs);
+                rawSegments.add(
+                  RawSubtitleSegment(
+                    fromMs: fromMs,
+                    toMs: toMs,
+                    text: clean,
+                    confidence: 1.0,
+                  ),
+                );
+              }
+            } else if (response.text.trim().isNotEmpty) {
+              rawSegments.add(
+                RawSubtitleSegment(
+                  fromMs: chunk.startMs,
+                  toMs: chunk.endMs,
+                  text: response.text.trim(),
+                ),
+              );
+            }
+          } catch (e) {
+            debugPrint(
+              '[TranscriptionEngine] Chunk ${i + 1}/${effectiveChunks.length} failed: $e',
+            );
+            lastChunkError = e;
+          }
         }
-      } else if (response.text.isNotEmpty) {
-        // Fallback if no explicit segment timestamps returned
-        rawSegments.add(
-          RawSubtitleSegment(fromMs: 0, toMs: 5000, text: response.text),
-        );
+
+        // If multi-chunk decoding yielded nothing without throwing, retry once on full WAV
+        if (rawSegments.isEmpty && lastChunkError == null && effectiveChunks.length > 1) {
+          debugPrint('[TranscriptionEngine] Multi-chunk returned 0 segments; retrying full WAV.');
+          onProgress?.call(0.88, 'Retrying full-audio speech pass...');
+          final fullResponse = await whisper
+              .transcribe(
+                transcribeRequest: TranscribeRequest(
+                  audio: extractedWavPath,
+                  language: language,
+                  splitOnWord: false,
+                  threads: 4,
+                  noFallback: true,
+                  isTranslate: false,
+                  isNoTimestamps: false,
+                ),
+              )
+              .timeout(const Duration(seconds: 180));
+
+          if (fullResponse.segments != null && fullResponse.segments!.isNotEmpty) {
+            for (final seg in fullResponse.segments!) {
+              final clean = seg.text.trim();
+              if (clean.isEmpty) continue;
+              rawSegments.add(
+                RawSubtitleSegment(
+                  fromMs: seg.fromTs.inMilliseconds,
+                  toMs: seg.toTs.inMilliseconds,
+                  text: clean,
+                  confidence: 1.0,
+                ),
+              );
+            }
+          } else if (fullResponse.text.trim().isNotEmpty) {
+            rawSegments.add(
+              RawSubtitleSegment(
+                fromMs: 0,
+                toMs: 5000,
+                text: fullResponse.text.trim(),
+              ),
+            );
+          }
+        }
+      } finally {
+        try {
+          final chunkDir = Directory(chunkDirPath);
+          if (await chunkDir.exists()) {
+            await chunkDir.delete(recursive: true);
+          }
+        } catch (_) {}
       }
+
+      if (rawSegments.isEmpty && lastChunkError != null) {
+        throw lastChunkError;
+      }
+
+      // Step 5: Voice-activity audio sync & word alignment
+      onProgress?.call(0.92, 'Syncing captions to spoken voice...');
+
+      final syncedSegments = await AudioSpeechSyncEngine.refineSegmentsFromWav(
+        wavPath: extractedWavPath,
+        segments: rawSegments,
+      );
 
       final int maxWords = switch (linesMode) {
         1 => 3,
@@ -161,7 +280,7 @@ class TranscriptionEngine {
       };
 
       final sentences = WordAlignmentEngine.alignAndGroupSegments(
-        rawSegments,
+        syncedSegments,
         maxWordsPerSentence: maxWords,
       );
 

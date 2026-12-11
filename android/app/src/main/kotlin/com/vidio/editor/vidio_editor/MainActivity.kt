@@ -17,6 +17,7 @@ import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.vidio.editor.vidio_editor.vpn.WireGuardVpnBridge
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -35,6 +36,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        WireGuardVpnBridge.attach(this, flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -185,7 +187,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onDestroy() {
+        WireGuardVpnBridge.detach()
+        super.onDestroy()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (WireGuardVpnBridge.handleActivityResult(requestCode, resultCode)) {
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == REQ_SELECT_PERMANENT_FOLDER || requestCode == REQ_SELECT_ONE_TIME_FOLDER) {

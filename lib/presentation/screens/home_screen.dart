@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/popup_menu_helper.dart';
 import '../../core/utils/time_utils.dart';
 import '../controllers/home_controller.dart';
 import '../../domain/models/project_model.dart';
+import '../../vpn/widgets/vpn_entry_button.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -44,6 +46,7 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
         actions: [
+          const VpnEntryButton(),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: controller.loadProjects,
@@ -299,42 +302,48 @@ class HomeScreen extends StatelessWidget {
             ),
           ],
         ),
-        trailing: PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert, color: AppColors.textSecondary),
-          color: AppColors.surfaceElevated,
-          onSelected: (val) {
-            if (val == 'rename') {
-              _showRenameDialog(context, controller, project);
-            } else if (val == 'delete') {
-              controller.deleteProject(project.id);
-            }
-          },
-          itemBuilder: (context) => [
-            const PopupMenuItem(
-              value: 'rename',
-              child: Row(
-                children: [
-                  Icon(Icons.edit_outlined, size: 18, color: Colors.white),
-                  SizedBox(width: 8),
-                  Text('Rename', style: TextStyle(color: Colors.white)),
-                ],
-              ),
-            ),
-            const PopupMenuItem(
-              value: 'delete',
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.delete_outline,
-                    size: 18,
-                    color: AppColors.accentRed,
+        trailing: Builder(
+          builder: (btnContext) => IconButton(
+            icon: const Icon(Icons.more_vert, color: AppColors.textSecondary),
+            onPressed: () async {
+              final val = await showAnchoredPopupMenu<String>(
+                anchorContext: btnContext,
+                color: AppColors.surfaceElevated,
+                items: const [
+                  PopupMenuItem(
+                    value: 'rename',
+                    child: Row(
+                      children: [
+                        Icon(Icons.edit_outlined, size: 18, color: Colors.white),
+                        SizedBox(width: 8),
+                        Text('Rename', style: TextStyle(color: Colors.white)),
+                      ],
+                    ),
                   ),
-                  SizedBox(width: 8),
-                  Text('Delete', style: TextStyle(color: AppColors.accentRed)),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.delete_outline,
+                          size: 18,
+                          color: AppColors.accentRed,
+                        ),
+                        SizedBox(width: 8),
+                        Text('Delete', style: TextStyle(color: AppColors.accentRed)),
+                      ],
+                    ),
+                  ),
                 ],
-              ),
-            ),
-          ],
+              );
+              if (!context.mounted) return;
+              if (val == 'rename') {
+                _showRenameDialog(context, controller, project);
+              } else if (val == 'delete') {
+                controller.deleteProject(project.id);
+              }
+            },
+          ),
         ),
         onTap: () => controller.openProject(project),
       ),

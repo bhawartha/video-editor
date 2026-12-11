@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:audioplayers/audioplayers.dart';
@@ -139,6 +140,7 @@ class EditorController extends GetxController {
 
   @override
   void onClose() {
+    _stopPositionSyncTimer();
     _bgAudioPlayer?.dispose();
     watermarkZoomController.removeListener(_onWatermarkZoomChanged);
     watermarkZoomController.dispose();
@@ -196,6 +198,32 @@ class EditorController extends GetxController {
   }
 
   bool _isStartingBgAudio = false;
+  Timer? _positionSyncTimer;
+
+  void _startPositionSyncTimer() {
+    if (_positionSyncTimer != null) return;
+    _positionSyncTimer = Timer.periodic(const Duration(milliseconds: 40), (_) async {
+      final vpc = videoPlayerController;
+      if (vpc == null || !vpc.value.isInitialized || !vpc.value.isPlaying) {
+        return;
+      }
+      final pos = await vpc.position;
+      if (pos == null) return;
+      final ms = pos.inMilliseconds;
+      currentPositionMs.value = ms;
+      if (ms >= totalDurationMs.value && totalDurationMs.value > 0) {
+        await vpc.pause();
+        isPlaying.value = false;
+        _stopPositionSyncTimer();
+        _pauseBgAudio();
+      }
+    });
+  }
+
+  void _stopPositionSyncTimer() {
+    _positionSyncTimer?.cancel();
+    _positionSyncTimer = null;
+  }
 
   void _videoListener() {
     if (videoPlayerController == null ||
@@ -204,17 +232,25 @@ class EditorController extends GetxController {
     }
 
     final pos = videoPlayerController!.value.position.inMilliseconds;
+    final playing = videoPlayerController!.value.isPlaying;
     currentPositionMs.value = pos;
-    isPlaying.value = videoPlayerController!.value.isPlaying;
+    isPlaying.value = playing;
+
+    if (playing) {
+      _startPositionSyncTimer();
+    } else {
+      _stopPositionSyncTimer();
+    }
 
     if (pos >= totalDurationMs.value && totalDurationMs.value > 0) {
       videoPlayerController!.pause();
       isPlaying.value = false;
+      _stopPositionSyncTimer();
       _pauseBgAudio();
       return;
     }
 
-    _syncBgAudioAtPosition(pos, isPlaying.value);
+    _syncBgAudioAtPosition(pos, playing);
   }
 
   void togglePlayPause() {
@@ -413,17 +449,26 @@ class EditorController extends GetxController {
       });
 
       await saveProject();
-      Get.snackbar(
-        'Captions Generated',
-        'Successfully generated ${sentences.length} caption lines with word-level timings.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      if (sentences.isEmpty) {
+        Get.snackbar(
+          'No Captions Detected',
+          'Whisper did not detect spoken words in this audio. Try selecting a specific language or switching to the Base/Tiny model.',
+          snackPosition: SnackPosition.BOTTOM,
+          duration: const Duration(seconds: 6),
+        );
+      } else {
+        Get.snackbar(
+          'Captions Generated',
+          'Successfully generated ${sentences.length} caption lines with word-level timings.',
+          snackPosition: SnackPosition.BOTTOM,
+        );
+      }
     } catch (e) {
       Get.snackbar(
         'Transcription Error',
         e.toString(),
         snackPosition: SnackPosition.BOTTOM,
-        duration: const Duration(seconds: 4),
+        duration: const Duration(seconds: 7),
       );
     } finally {
       isTranscribing.value = false;
@@ -630,7 +675,9 @@ class EditorController extends GetxController {
             endMs: endMs,
             isEdited: true,
           );
-          if (afterIndex >= 0 && afterIndex < s.words.length) {
+          if (afterIndex < 0) {
+            s.words.insert(0, newWord);
+          } else if (afterIndex < s.words.length) {
             s.words.insert(afterIndex + 1, newWord);
           } else {
             s.words.add(newWord);
@@ -685,6 +732,87 @@ class EditorController extends GetxController {
     saveProject();
   }
 
+  /// Adjusts an entire sentence's start and stop timestamps manually,
+  /// scaling all contained words proportionally inside [newStartMs, newEndMs].
+  void updateSentenceTimings(
+    String sentenceId,
+    int newStartMs,
+    int newEndMs,
+  ) {
+    final safeStart = newStartMs < 0 ? 0 : newStartMs;
+    final safeEnd = newEndMs <= safeStart + 100 ? safeStart + 100 : newEndMs;
+
+    project.update((p) {
+      if (p == null) return;
+      for (final s in p.captions) {
+        if (s.id != sentenceId || s.words.isEmpty) continue;
+
+        if (s.words.length == 1) {
+          s.words.first.startMs = safeStart;
+          s.words.first.endMs = safeEnd;
+          s.words.first.isEdited = true;
+        } else {
+          final oldStart = s.startMs;
+          final oldEnd = s.endMs;
+          final oldSpan = oldEnd - oldStart;
+          final newSpan = safeEnd - safeStart;
+
+          if (oldSpan <= 0) {
+            final step = newSpan ~/ s.words.length;
+            for (int i = 0; i < s.words.length; i++) {
+              final w = s.words[i];
+              w.startMs = safeStart + i * step;
+              w.endMs = (i == s.words.length - 1) ? safeEnd : safeStart + (i + 1) * step;
+              w.isEdited = true;
+            }
+          } else {
+            for (int i = 0; i < s.words.length; i++) {
+              final w = s.words[i];
+              int mappedStart = i == 0
+                  ? safeStart
+                  : safeStart + (((w.startMs - oldStart) * newSpan) / oldSpan).round();
+              int mappedEnd = i == s.words.length - 1
+                  ? safeEnd
+                  : safeStart + (((w.endMs - oldStart) * newSpan) / oldSpan).round();
+
+              if (mappedStart < safeStart) mappedStart = safeStart;
+              if (mappedEnd <= mappedStart + 40) {
+                mappedEnd = (mappedStart + 40).clamp(safeStart, safeEnd);
+              }
+              w.startMs = mappedStart;
+              w.endMs = mappedEnd;
+              w.isEdited = true;
+            }
+          }
+        }
+        break;
+      }
+      p.captions.sort((a, b) => a.startMs.compareTo(b.startMs));
+    });
+    saveProject();
+  }
+
+  /// Shifts all words in a sentence by [deltaMs] while keeping relative word sync intact.
+  void shiftSentenceTimings(String sentenceId, int deltaMs) {
+    if (deltaMs == 0) return;
+    project.update((p) {
+      if (p == null) return;
+      for (final s in p.captions) {
+        if (s.id != sentenceId || s.words.isEmpty) continue;
+        final minDelta = -s.startMs;
+        final clampedDelta = deltaMs < minDelta ? minDelta : deltaMs;
+        for (final w in s.words) {
+          w.startMs += clampedDelta;
+          w.endMs += clampedDelta;
+          w.isEdited = true;
+        }
+        break;
+      }
+      p.captions.sort((a, b) => a.startMs.compareTo(b.startMs));
+    });
+    saveProject();
+  }
+
   /// Delete entire sentence
   void deleteSentence(String sentenceId) {
     project.update((p) {
@@ -693,11 +821,20 @@ class EditorController extends GetxController {
     saveProject();
   }
 
-  /// Find currently active sentence at position
+  /// Find currently active sentence at position, hiding during silent dialog gaps (> 320ms).
   CaptionSentence? getCurrentSentence(int positionMs) {
     final captions = project.value.captions;
     for (final s in captions) {
       if (positionMs >= s.startMs && positionMs <= s.endMs) {
+        for (int i = 0; i < s.words.length - 1; i++) {
+          final gapStart = s.words[i].endMs;
+          final gapEnd = s.words[i + 1].startMs;
+          if (gapEnd - gapStart > 320 &&
+              positionMs > gapStart &&
+              positionMs < gapEnd) {
+            return null;
+          }
+        }
         return s;
       }
     }

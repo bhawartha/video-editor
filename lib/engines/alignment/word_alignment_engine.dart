@@ -20,7 +20,7 @@ class WordAlignmentEngine {
   static List<CaptionSentence> alignAndGroupSegments(
     List<RawSubtitleSegment> rawSegments, {
     int maxWordsPerSentence = 4,
-    int maxSilenceGapMs = 500,
+    int maxSilenceGapMs = 280,
   }) {
     if (rawSegments.isEmpty) return [];
 
@@ -117,7 +117,7 @@ class WordAlignmentEngine {
   static List<CaptionSentence> regroupSentencesByLines(
     List<CaptionSentence> existingSentences,
     int linesMode, {
-    int maxSilenceGapMs = 500,
+    int maxSilenceGapMs = 280,
   }) {
     if (existingSentences.isEmpty) return [];
 

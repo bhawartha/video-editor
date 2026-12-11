@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:video_player/video_player.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/popup_menu_helper.dart';
 import '../../core/utils/time_utils.dart';
 import '../../core/utils/file_utils.dart';
 import '../../domain/models/project_model.dart';
@@ -63,44 +64,58 @@ class EditorScreen extends StatelessWidget {
         ),
         actions: [
           // Aspect Ratio Switcher
-          Obx(
-            () => PopupMenuButton<ProjectAspectRatio>(
-              initialValue: controller.project.value.aspectRatio,
-              tooltip: 'Aspect Ratio',
-              icon: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceElevated,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.cardBorder),
-                ),
-                child: Text(
-                  controller.project.value.aspectRatioLabel,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                    color: AppColors.primaryLight,
+          Obx(() {
+            final aspectLabel = controller.project.value.aspectRatioLabel;
+            return Builder(
+              builder: (btnContext) => IconButton(
+                tooltip: 'Aspect Ratio',
+                icon: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.cardBorder),
+                  ),
+                  child: Text(
+                    aspectLabel,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      color: AppColors.primaryLight,
+                    ),
                   ),
                 ),
+                onPressed: () async {
+                  final selected =
+                      await showAnchoredPopupMenu<ProjectAspectRatio>(
+                        anchorContext: btnContext,
+                        initialValue: controller.project.value.aspectRatio,
+                        color: AppColors.surfaceElevated,
+                        items: const [
+                          PopupMenuItem(
+                            value: ProjectAspectRatio.vertical9x16,
+                            child: Text('9:16 (TikTok / Reels / Shorts)'),
+                          ),
+                          PopupMenuItem(
+                            value: ProjectAspectRatio.square1x1,
+                            child: Text('1:1 (Square Post)'),
+                          ),
+                          PopupMenuItem(
+                            value: ProjectAspectRatio.landscape16x9,
+                            child: Text('16:9 (Landscape YouTube)'),
+                          ),
+                        ],
+                      );
+                  if (selected != null) {
+                    controller.setAspectRatio(selected);
+                  }
+                },
               ),
-              color: AppColors.surfaceElevated,
-              onSelected: controller.setAspectRatio,
-              itemBuilder: (context) => [
-                const PopupMenuItem(
-                  value: ProjectAspectRatio.vertical9x16,
-                  child: Text('9:16 (TikTok / Reels / Shorts)'),
-                ),
-                const PopupMenuItem(
-                  value: ProjectAspectRatio.square1x1,
-                  child: Text('1:1 (Square Post)'),
-                ),
-                const PopupMenuItem(
-                  value: ProjectAspectRatio.landscape16x9,
-                  child: Text('16:9 (Landscape YouTube)'),
-                ),
-              ],
-            ),
-          ),
+            );
+          }),
           const SizedBox(width: 8),
           Obx(
             () => IconButton(
@@ -140,16 +155,12 @@ class EditorScreen extends StatelessWidget {
               child: _buildVideoPreviewCanvas(controller),
             ),
 
-            // Bottom Section: scrolls till video player, never onto actual video
+            // Pinned Scrubber & Playback Controls (always visible while editing captions)
+            _buildScrubberAndControls(controller),
+
+            // Bottom Section: active editor module tab
             Expanded(
-              child: NestedScrollView(
-                headerSliverBuilder: (context, innerBoxIsScrolled) => [
-                  SliverToBoxAdapter(
-                    child: _buildScrubberAndControls(controller),
-                  ),
-                ],
-                body: Obx(() => _buildModuleTabContent(context, controller)),
-              ),
+              child: Obx(() => _buildModuleTabContent(context, controller)),
             ),
           ],
         ),
@@ -232,6 +243,75 @@ class EditorScreen extends StatelessWidget {
               foregroundColor: Colors.white,
             ),
             child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddWordAtStartDialog(
+    BuildContext context,
+    EditorController controller,
+    CaptionSentence sentence,
+  ) {
+    final textCtrl = TextEditingController();
+    final firstWord = sentence.words.isNotEmpty ? sentence.words.first : null;
+    final int endMs = firstWord != null ? firstWord.startMs : sentence.endMs;
+    final int startMs = math.max(0, endMs - 300);
+    final int safeEndMs = endMs > startMs ? endMs : startMs + 300;
+
+    void submit(BuildContext ctx) {
+      final word = textCtrl.text.trim();
+      if (word.isEmpty) return;
+      controller.addWord(sentence.id, -1, word, startMs, safeEndMs);
+      Navigator.of(ctx).pop();
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfaceElevated,
+        title: const Text(
+          'Add Word at Start',
+          style: TextStyle(color: AppColors.textPrimary, fontSize: 17),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: textCtrl,
+              autofocus: true,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                hintText: 'Enter word to add before sentence...',
+                hintStyle: TextStyle(color: AppColors.textMuted),
+              ),
+              onSubmitted: (_) => submit(ctx),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Timing: ${TimeUtils.formatPreciseTimecode(startMs)} → ${TimeUtils.formatPreciseTimecode(safeEndMs)}',
+              style: const TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => submit(ctx),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Add'),
           ),
         ],
       ),
@@ -637,13 +717,18 @@ class EditorScreen extends StatelessWidget {
 
   Widget _buildScrubberAndControls(EditorController controller) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: AppColors.surface,
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        border: Border(
+          bottom: BorderSide(color: AppColors.cardBorder, width: 0.6),
+        ),
+      ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          // Timecode & Duration
+          // Timecode + Scrubber Slider + Duration on one compact row
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Obx(
                 () => Text(
@@ -652,11 +737,42 @@ class EditorScreen extends StatelessWidget {
                   ),
                   style: const TextStyle(
                     fontFamily: 'monospace',
-                    fontSize: 12,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: AppColors.primaryLight,
                   ),
                 ),
+              ),
+              Expanded(
+                child: Obx(() {
+                  final max = controller.totalDurationMs.value.toDouble();
+                  final current = controller.currentPositionMs.value
+                      .toDouble()
+                      .clamp(0.0, max > 0 ? max : 1.0);
+
+                  return SliderTheme(
+                    data: SliderThemeData(
+                      thumbColor: AppColors.primary,
+                      activeTrackColor: AppColors.primary,
+                      inactiveTrackColor: AppColors.cardBorder,
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 5,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 11,
+                      ),
+                    ),
+                    child: Slider(
+                      value: current,
+                      min: 0.0,
+                      max: max > 0 ? max : 1.0,
+                      onChanged: (val) {
+                        controller.seekTo(val.round());
+                      },
+                    ),
+                  );
+                }),
               ),
               Obx(
                 () => Text(
@@ -665,41 +781,13 @@ class EditorScreen extends StatelessWidget {
                   ),
                   style: const TextStyle(
                     fontFamily: 'monospace',
-                    fontSize: 12,
+                    fontSize: 11,
                     color: AppColors.textMuted,
                   ),
                 ),
               ),
             ],
           ),
-
-          // Scrubber Slider
-          Obx(() {
-            final max = controller.totalDurationMs.value.toDouble();
-            final current = controller.currentPositionMs.value.toDouble().clamp(
-              0.0,
-              max > 0 ? max : 1.0,
-            );
-
-            return SliderTheme(
-              data: SliderThemeData(
-                thumbColor: AppColors.primary,
-                activeTrackColor: AppColors.primary,
-                inactiveTrackColor: AppColors.cardBorder,
-                trackHeight: 4,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-              ),
-              child: Slider(
-                value: current,
-                min: 0.0,
-                max: max > 0 ? max : 1.0,
-                onChanged: (val) {
-                  controller.seekTo(val.round());
-                },
-              ),
-            );
-          }),
 
           // Playback Buttons
           Row(
@@ -1001,19 +1089,42 @@ class EditorScreen extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceElevated,
-                  borderRadius: BorderRadius.circular(6),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => CaptionDialogs.showSentenceTimingDialog(
+                  context,
+                  controller,
+                  sentence,
                 ),
-                child: Text(
-                  '${TimeUtils.formatPreciseTimecode(sentence.startMs)} → ${TimeUtils.formatPreciseTimecode(sentence.endMs)}',
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.primaryLight,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.primary.withAlpha(70)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.schedule,
+                        size: 12,
+                        color: AppColors.primaryLight,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '${TimeUtils.formatPreciseTimecode(sentence.startMs)} → ${TimeUtils.formatPreciseTimecode(sentence.endMs)}',
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primaryLight,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1030,33 +1141,50 @@ class EditorScreen extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     onPressed: () => controller.replaySentence(sentence),
                   ),
-                  PopupMenuButton<String>(
-                    icon: const Icon(
-                      Icons.more_horiz,
-                      size: 18,
-                      color: AppColors.textMuted,
+                  Builder(
+                    builder: (btnContext) => IconButton(
+                      icon: const Icon(
+                        Icons.more_horiz,
+                        size: 18,
+                        color: AppColors.textMuted,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () async {
+                        final val = await showAnchoredPopupMenu<String>(
+                          anchorContext: btnContext,
+                          color: AppColors.surfaceElevated,
+                          items: const [
+                            PopupMenuItem(
+                              value: 'timing',
+                              child: Text('Adjust Start & Stop Timing'),
+                            ),
+                            PopupMenuItem(
+                              value: 'merge',
+                              child: Text('Merge with next sentence'),
+                            ),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text(
+                                'Delete sentence',
+                                style: TextStyle(color: AppColors.accentRed),
+                              ),
+                            ),
+                          ],
+                        );
+                        if (!context.mounted) return;
+                        if (val == 'timing') {
+                          CaptionDialogs.showSentenceTimingDialog(
+                            context,
+                            controller,
+                            sentence,
+                          );
+                        } else if (val == 'merge') {
+                          controller.mergeWithNextSentence(sentence.id);
+                        } else if (val == 'delete') {
+                          controller.deleteSentence(sentence.id);
+                        }
+                      },
                     ),
-                    color: AppColors.surfaceElevated,
-                    onSelected: (val) {
-                      if (val == 'merge') {
-                        controller.mergeWithNextSentence(sentence.id);
-                      } else if (val == 'delete') {
-                        controller.deleteSentence(sentence.id);
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      const PopupMenuItem(
-                        value: 'merge',
-                        child: Text('Merge with next sentence'),
-                      ),
-                      const PopupMenuItem(
-                        value: 'delete',
-                        child: Text(
-                          'Delete sentence',
-                          style: TextStyle(color: AppColors.accentRed),
-                        ),
-                      ),
-                    ],
                   ),
                 ],
               ),
@@ -1072,6 +1200,36 @@ class EditorScreen extends StatelessWidget {
               spacing: 6,
               runSpacing: 6,
               children: [
+                // Add Word at Start Button
+                Tooltip(
+                  message: 'Add word at start',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _showAddWordAtStartDialog(
+                      context,
+                      controller,
+                      sentence,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: AppColors.primary.withAlpha(120),
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        Icons.add,
+                        size: 14,
+                        color: AppColors.primaryLight,
+                      ),
+                    ),
+                  ),
+                ),
+
                 ...sentence.words.map((word) {
                   final isCurrentWord =
                       pos >= word.startMs && pos <= word.endMs;
